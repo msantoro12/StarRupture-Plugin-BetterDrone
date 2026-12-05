@@ -110,7 +110,8 @@ namespace DroneAudio
                 return;
 
             const ObjectRef<SDK::ACrBuildingActorBase> station(static_cast<SDK::ACrBuildingActorBase*>(actor));
-            if (std::find(g_stations.begin(), g_stations.end(), station) == g_stations.end())
+            if (std::none_of(g_stations.begin(), g_stations.end(),
+                [actor](const ObjectRef<SDK::ACrBuildingActorBase>& ref) { return ref.Get() == actor; }))
                 g_stations.push_back(station);
         }
 
