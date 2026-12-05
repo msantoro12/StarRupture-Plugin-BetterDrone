@@ -5,6 +5,7 @@
 #include "plugin_helpers.h"
 #include "drone_fields.h"
 #include <Chimera_classes.hpp>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -17,8 +18,9 @@ namespace DroneAudio
     {
         constexpr float kActiveEpsilon = 0.0001f;
 
-        // Discovery (GetAllActorsOfClass for drones and stations) stays on this
-        // cadence -- it's the expensive part, walking every actor in the world.
+        // Drones are rediscovered and station components re-read on this
+        // cadence. Stations themselves are not searched for here: see
+        // g_stations.
         constexpr float kRescanSeconds = 0.5f;
 
         // The piloted drone's own components are reapplied every tick (see
@@ -48,6 +50,12 @@ namespace DroneAudio
         std::vector<CachedDrone> g_cachedDrones;
         std::vector<ObjectRef<SDK::UAudioComponent>> g_cachedStationComponents;
 
+        // The drone stations of g_cachedWorld. Finding them means naming every
+        // building in the world, so that is done once per world; the loader's
+        // begin-play event then adds the ones built or streamed in later.
+        std::vector<ObjectRef<SDK::ACrBuildingActorBase>> g_stations;
+        bool g_beginPlayHooked = false;
+
         // The world the caches above were filled from. A different world
         // means a travel happened, so everything cached belongs to the old one.
         ObjectRef<SDK::UWorld> g_cachedWorld;
@@ -56,6 +64,7 @@ namespace DroneAudio
         {
             g_cachedDrones.clear();
             g_cachedStationComponents.clear();
+            g_stations.clear();
             g_cachedWorld.Reset();
         }
 
@@ -95,14 +104,55 @@ namespace DroneAudio
             return name.find("drone") != std::string::npos;
         }
 
-        // Re-discovers drones and drone stations and refills the caches above.
-        // Never called more than once per kRescanSeconds -- see Tick().
+        void AddStation(SDK::AActor* actor)
+        {
+            if (!actor || !actor->IsA(SDK::ACrBuildingActorBase::StaticClass()) || !NameHasDrone(actor))
+                return;
+
+            const ObjectRef<SDK::ACrBuildingActorBase> station(static_cast<SDK::ACrBuildingActorBase*>(actor));
+            if (std::find(g_stations.begin(), g_stations.end(), station) == g_stations.end())
+                g_stations.push_back(station);
+        }
+
+        // Ignored until the world's stations have been searched for once: that
+        // search finds whatever began play before it.
+        void OnActorBeginPlay(void* actor)
+        {
+            if (g_cachedWorld.Get())
+                AddStation(static_cast<SDK::AActor*>(actor));
+        }
+
+        void FindStations(SDK::UWorld* world)
+        {
+            g_stations.clear();
+
+            SDK::TArray<SDK::AActor*> actors{};
+            SDK::UGameplayStatics::GetAllActorsOfClass(
+                world, SDK::ACrBuildingActorBase::StaticClass(), &actors);
+
+            for (int32_t i = 0; i < actors.Num(); ++i)
+                AddStation(actors[i]);
+        }
+
+        // Re-discovers drones and re-reads the stations' components into the
+        // caches above. Never called more than once per kRescanSeconds -- see
+        // Tick().
         void RescanWorld()
         {
-            DropCaches();
-
             SDK::UWorld* world = PluginSdkRuntime::GetWorld();
-            if (!world) return;
+            if (!world)
+            {
+                DropCaches();
+                return;
+            }
+
+            g_cachedDrones.clear();
+            g_cachedStationComponents.clear();
+
+            // Without the begin-play event, searching again is the only way to
+            // see a new station.
+            if (!g_beginPlayHooked || g_cachedWorld.Get() != world)
+                FindStations(world);
             g_cachedWorld.Set(world);
 
             // Piloted drone audio
@@ -126,16 +176,13 @@ namespace DroneAudio
 
             // Building drone station audio
             {
-                SDK::TArray<SDK::AActor*> actors{};
-                SDK::UGameplayStatics::GetAllActorsOfClass(
-                    world, SDK::ACrBuildingActorBase::StaticClass(), &actors);
+                g_stations.erase(std::remove_if(g_stations.begin(), g_stations.end(),
+                                     [](const ObjectRef<SDK::ACrBuildingActorBase>& ref) { return !ref.Get(); }),
+                                 g_stations.end());
 
-                for (int32_t i = 0; i < actors.Num(); ++i)
+                for (const ObjectRef<SDK::ACrBuildingActorBase>& station : g_stations)
                 {
-                    auto* building = static_cast<SDK::ACrBuildingActorBase*>(actors[i]);
-                    if (!building || !NameHasDrone(building)) continue;
-
-                    auto* soundsAt = DroneFields::StateAudioComponents.In(building);
+                    auto* soundsAt = DroneFields::StateAudioComponents.In(station.Get());
                     if (!soundsAt)
                         continue;
                     SDK::TArray<SDK::UAudioComponent*>& sounds = *soundsAt;
@@ -198,10 +245,23 @@ namespace DroneAudio
         g_pendingApply.store(false, std::memory_order_relaxed);
 
         ReadAudioConfig();
+
+        auto* hooks = GetSelf()->hooks;
+        if (hooks->Actors && hooks->NativePointers && hooks->NativePointers->ActorBeginPlay)
+        {
+            hooks->Actors->RegisterOnActorBeginPlay(OnActorBeginPlay);
+            g_beginPlayHooked = hooks->NativePointers->ActorBeginPlay() != 0;
+        }
+        if (!g_beginPlayHooked)
+            LOG_WARN("DroneAudio: no actor begin-play event, so drone stations are searched for twice a second");
     }
 
     void Shutdown()
     {
+        if (auto* self = GetSelf(); self && self->hooks->Actors)
+            self->hooks->Actors->UnregisterOnActorBeginPlay(OnActorBeginPlay);
+        g_beginPlayHooked = false;
+
         // Plain memory only -- none of the objects behind these are touched.
         DropCaches();
     }

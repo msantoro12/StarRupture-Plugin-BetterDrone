@@ -1,14 +1,73 @@
 #include "drone_sprint_key.h"
 #include "drone_key_vk.h"
 #include "drone_fields.h"
+#include "object_ref.h"
 #include <Chimera_classes.hpp>
 #include <EnhancedInput_classes.hpp>
 #include <cstdio>
 #include <string>
+#include <vector>
 #include <windows.h>
 
 namespace
 {
+    // Where an earlier object-table walk found what was asked for, so a repeated
+    // lookup reads that one object. The contents are read again every time, and
+    // a dead or no longer matching object means walking again. Game thread only.
+    template<typename Key, typename Value>
+    struct Found
+    {
+        ObjectRef<Key>   key;
+        ObjectRef<Value> value;
+    };
+
+    template<typename Key, typename Value>
+    Value* Recall(const std::vector<Found<Key, Value>>& list, const Key* key)
+    {
+        for (const Found<Key, Value>& entry : list)
+            if (entry.key.Get() == key)
+                return entry.value.Get();
+        return nullptr;
+    }
+
+    template<typename Key, typename Value>
+    void Remember(std::vector<Found<Key, Value>>& list, const Key* key, Value* value)
+    {
+        Key* mutableKey = const_cast<Key*>(key);
+        for (Found<Key, Value>& entry : list)
+        {
+            if (entry.key.Get() == mutableKey)
+            {
+                entry.value.Set(value);
+                return;
+            }
+        }
+        list.push_back({ ObjectRef<Key>(mutableKey), ObjectRef<Value>(value) });
+    }
+
+    std::vector<Found<SDK::UClass, SDK::UCrInputConfig>>             g_configOfHandler;
+    std::vector<Found<SDK::UInputAction, SDK::UInputMappingContext>> g_contextOfKey;
+
+    // The action `config` pairs with a handler of `handlerClass`, or null.
+    SDK::UInputAction* ActionIn(SDK::UCrInputConfig* config, const SDK::UClass* handlerClass)
+    {
+        auto* actions = DroneFields::NativeInputActions.In(config);
+        if (!actions)
+            return nullptr;
+
+        const int32_t entryCount = actions->Num();
+        for (int32_t j = 0; j < entryCount; ++j)
+        {
+            const uint8_t* entry = PluginMap::ElementAt(*actions, j, DroneFields::NativeInputActionSize);
+            SDK::UInputAction*         inputAction = DroneFields::ValueOr(DroneFields::NativeInputAction, entry);
+            SDK::UCrNativeInputHandler* handler    = DroneFields::ValueOr(DroneFields::NativeInputHandler, entry);
+            if (inputAction && handler && handler->IsA(handlerClass))
+                return inputAction;
+        }
+
+        return nullptr;
+    }
+
     // UCrInputConfig is the data asset pairing native input handlers (of
     // which UCrInputSprint is one) with their UInputAction. Scanned by
     // handler class rather than by the action's own object name, which is
@@ -31,6 +90,12 @@ namespace
         if (!configClass || !handlerClass)
             return nullptr;
 
+        if (SDK::UCrInputConfig* config = Recall(g_configOfHandler, handlerClass))
+        {
+            if (SDK::UInputAction* action = ActionIn(config, handlerClass))
+                return action;
+        }
+
         const int32_t count = objects->Num();
         for (int32_t i = 0; i < count; ++i)
         {
@@ -39,18 +104,10 @@ namespace
                 continue;
 
             auto* config = static_cast<SDK::UCrInputConfig*>(obj);
-            auto* actions = DroneFields::NativeInputActions.In(config);
-            if (!actions)
-                continue;
-
-            const int32_t entryCount = actions->Num();
-            for (int32_t j = 0; j < entryCount; ++j)
+            if (SDK::UInputAction* action = ActionIn(config, handlerClass))
             {
-                const uint8_t* entry = PluginMap::ElementAt(*actions, j, DroneFields::NativeInputActionSize);
-                SDK::UInputAction*         inputAction = DroneFields::ValueOr(DroneFields::NativeInputAction, entry);
-                SDK::UCrNativeInputHandler* handler    = DroneFields::ValueOr(DroneFields::NativeInputHandler, entry);
-                if (inputAction && handler && handler->IsA(handlerClass))
-                    return inputAction;
+                Remember(g_configOfHandler, handlerClass, config);
+                return action;
             }
         }
 
@@ -128,6 +185,12 @@ namespace
         if (!objects || !contextClass)
             return false;
 
+        if (SDK::UInputMappingContext* context = Recall(g_contextOfKey, action))
+        {
+            if (FindKeyFor(context->Mappings, action, outKeyName, outKeyNameSize, outVk, boundToOther))
+                return true;
+        }
+
         const int32_t count = objects->Num();
         for (int32_t i = 0; i < count; ++i)
         {
@@ -137,7 +200,10 @@ namespace
 
             auto* context = static_cast<SDK::UInputMappingContext*>(obj);
             if (FindKeyFor(context->Mappings, action, outKeyName, outKeyNameSize, outVk, boundToOther))
+            {
+                Remember(g_contextOfKey, action, context);
                 return true;
+            }
         }
 
         return false;

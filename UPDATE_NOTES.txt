@@ -1,2 +1,3 @@
+- Less stutter on large bases with a drone volume turned down, and while the boost key follows Sprint
 - In the drone you now hear from where your character stands, so rupture warnings, the system voice and your base are heard. Sounds around the drone, its own hum and laser included, go quiet as it flies away. New option Hear From Your Body In Drone Mode (on by default). Replaces the earlier system voice change.
 - Needs Mod Loader 1.23.0 or newer
