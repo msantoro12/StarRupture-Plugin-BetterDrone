@@ -478,7 +478,7 @@ void UpdateActiveDrones()
     for (int32_t i = 0; i < count; ++i)
     {
         SDK::UObject* obj = objects->GetByIndex(i);
-        if (!obj || obj->IsDefaultObject() || !obj->IsA(droneClass))
+        if (!obj || obj->IsDefaultObject() || !obj->IsA(droneClass) || !ObjectRef<SDK::UObject>(obj).Get())
             continue;
 
         auto* drone = static_cast<SDK::ACrCharacterDroneBase*>(obj);

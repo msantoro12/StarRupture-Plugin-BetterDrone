@@ -100,7 +100,7 @@ namespace
         for (int32_t i = 0; i < count; ++i)
         {
             SDK::UObject* obj = objects->GetByIndex(i);
-            if (!obj || obj->IsDefaultObject() || !obj->IsA(configClass))
+            if (!obj || obj->IsDefaultObject() || !obj->IsA(configClass) || !ObjectRef<SDK::UObject>(obj).Get())
                 continue;
 
             auto* config = static_cast<SDK::UCrInputConfig*>(obj);
@@ -195,7 +195,7 @@ namespace
         for (int32_t i = 0; i < count; ++i)
         {
             SDK::UObject* obj = objects->GetByIndex(i);
-            if (!obj || obj->IsDefaultObject() || !obj->IsA(contextClass))
+            if (!obj || obj->IsDefaultObject() || !obj->IsA(contextClass) || !ObjectRef<SDK::UObject>(obj).Get())
                 continue;
 
             auto* context = static_cast<SDK::UInputMappingContext*>(obj);
@@ -251,7 +251,7 @@ namespace
         for (int32_t i = 0; i < count; ++i)
         {
             SDK::UObject* obj = objects->GetByIndex(i);
-            if (!obj || obj->IsDefaultObject() || !obj->IsA(contextClass))
+            if (!obj || obj->IsDefaultObject() || !obj->IsA(contextClass) || !ObjectRef<SDK::UObject>(obj).Get())
                 continue;
 
             if (const SDK::UInputTriggerHold* hold =
